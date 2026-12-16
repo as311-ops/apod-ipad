@@ -3,13 +3,15 @@
 import datetime
 import html
 import json
+import math
 import os
 import re
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -23,6 +25,10 @@ MAX_EXPLANATION = 300
 FONT_DIR = os.environ.get("FONT_DIR", "/usr/share/fonts/truetype/dejavu")
 FONT_BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
 FONT_REGULAR = os.path.join(FONT_DIR, "DejaVuSans.ttf")
+
+LIGHT_MODEL = "claude-opus-5-5"
+MOON_NAMES = ["Neumond", "zunehmende Sichel", "erstes Viertel", "zunehmender Mond",
+              "Vollmond", "abnehmender Mond", "letztes Viertel", "abnehmende Sichel"]
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
 
@@ -65,11 +71,83 @@ def latest_item() -> Dict[str, str]:
         "page": (item.findtext("link") or "").strip(),
         "day": parsedate_to_datetime(pub).date().isoformat() if pub else datetime.date.today().isoformat(),
         "explanation": short_explanation(item.findtext("apod:explanation", namespaces=NS) or ""),
+        "full_explanation": re.sub(r"^Explanation:\s*", "", plain(item.findtext("apod:explanation", namespaces=NS) or "")),
         "credit": plain(item.findtext("apod:credit", namespaces=NS) or ""),
     }
     if not data["hdurl"]:
         raise RuntimeError(f"Kein Bild im Eintrag „{data['title']}“")
     return data
+
+
+def sky_info() -> Optional[Tuple[float, str]]:
+    """Mondphase (Anteil am Zyklus 0..1) und Sonnenzeiten für APOD_LAT/APOD_LON, sonst None."""
+    lat, lon = os.environ.get("APOD_LAT"), os.environ.get("APOD_LON")
+    if not lat or not lon:
+        return None
+    from astral import Observer
+    from astral.moon import phase
+    from astral.sun import sun
+
+    tz = ZoneInfo(os.environ.get("APOD_TZ", "Europe/Berlin"))
+    today = datetime.datetime.now(tz).date()
+    s = sun(Observer(latitude=float(lat), longitude=float(lon)), date=today, tzinfo=tz)
+    cycle = phase(today) / 29.530588853
+    name = MOON_NAMES[int((cycle * 8) + 0.5) % 8]
+    text = f"{name} · Sonnenaufgang {s['sunrise']:%H:%M} · Sonnenuntergang {s['sunset']:%H:%M}"
+    return cycle, text
+
+
+LIGHT_PROMPT = """Hier ist der Text zum heutigen Astronomy Picture of the Day.
+
+Titel: {title}
+Erklärung: {explanation}
+
+Aufgabe: Nennt der Text die Entfernung des Hauptobjekts (in Lichtjahren, Lichtminuten, Kilometern oder ähnlich), \
+dann schreibe genau einen deutschen Satz für einen interessierten Laien, der anschaulich macht, wie lange das Licht \
+zu uns unterwegs war. Verknüpfe es mit einem allgemein bekannten Ereignis der Erd- oder Menschheitsgeschichte aus \
+der Zeit, als das Licht losging, z. B. „Als dieses Licht losging, wurden in Ägypten die Pyramiden gebaut.“ \
+Die zeitliche Zuordnung muss stimmen; runde großzügig und nimm lieber ein grobes, sicheres Ereignis als ein genaues, unsicheres. \
+Höchstens 30 Wörter, keine Anführungszeichen, kein Gedankenstrich.
+Nennt der Text keine Entfernung, antworte nur mit: KEIN"""
+
+
+def light_sentence(item: Dict[str, str]) -> str:
+    """Ein Satz zur Lichtlaufzeit, über die Claude-API; leer ohne Schlüssel, ohne Entfernung oder bei Fehlern."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return ""
+    try:
+        import anthropic
+
+        client = anthropic.Anthropic()
+        response = client.beta.messages.create(
+            model=LIGHT_MODEL,
+            max_tokens=2000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"effort": "low"},
+            messages=[{"role": "user", "content": LIGHT_PROMPT.format(
+                title=item["title"], explanation=item["full_explanation"])}],
+        )
+        if response.stop_reason != "end_turn":
+            print(f"Licht-Satz übersprungen: stop_reason={response.stop_reason}")
+            return ""
+        text = " ".join(b.text for b in response.content if b.type == "text").strip()
+    except Exception as exc:  # noqa: BLE001
+        print(f"Licht-Satz übersprungen: {exc}")
+        return ""
+    if not text or text.upper().startswith("KEIN"):
+        return ""
+    return text.strip("„“\"' ")
+
+
+def draw_moon(d: ImageDraw.ImageDraw, cx: int, cy: int, r: int, cycle: float) -> None:
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(70, 70, 75, 255))
+    c = math.cos(2 * math.pi * cycle)
+    for dy in range(-r, r + 1):
+        ry = math.sqrt(max(0.0, r * r - dy * dy))
+        a, b = (ry * c, ry) if cycle < 0.5 else (-ry, -ry * c)
+        if b > a:
+            d.line((cx + a, cy + dy, cx + b, cy + dy), fill=(240, 236, 220, 255))
 
 
 def wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, width: int) -> List[str]:
@@ -86,7 +164,8 @@ def wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, wid
     return lines
 
 
-def compose(src: Image.Image, item: Dict[str, str]) -> Image.Image:
+def compose(src: Image.Image, item: Dict[str, str], light: str = "",
+            sky: Optional[Tuple[float, str]] = None) -> Image.Image:
     img = src.convert("RGB")
     ratio = min(SIZE / img.width, SIZE / img.height)
     img = img.resize((max(1, round(img.width * ratio)), max(1, round(img.height * ratio))), Image.LANCZOS)
@@ -108,6 +187,11 @@ def compose(src: Image.Image, item: Dict[str, str]) -> Image.Image:
     blocks = [(wrap(d, item["title"], f_title, text_w), f_title, (255, 255, 255, 255), 1.2)]
     if item["explanation"]:
         blocks.append((wrap(d, item["explanation"], f_text, text_w), f_text, (230, 230, 230, 255), 1.4))
+    if light:
+        blocks.append((wrap(d, light, f_text, text_w), f_text, (255, 214, 140, 255), 1.4))
+    icon = int(f_text.size * 1.1)
+    if sky:
+        blocks.append((wrap(d, sky[1], f_text, text_w - icon - int(8 * u)), f_text, (230, 230, 230, 255), 1.4))
     meta = f"Astronomy Picture of the Day, {item['day']}"
     if item["credit"]:
         meta += f" · {item['credit']}"
@@ -120,9 +204,14 @@ def compose(src: Image.Image, item: Dict[str, str]) -> Image.Image:
     y0 = y1 - box_h
     d.rounded_rectangle((x0, y0, x0 + box_w, y1), radius=int(12 * u), fill=(0, 0, 0, 150))
     y = y0 + pad
-    for lines, font, color, lh in blocks:
+    sky_index = len(blocks) - 2 if sky else -1
+    for i, (lines, font, color, lh) in enumerate(blocks):
+        x = x0 + pad
+        if i == sky_index:
+            draw_moon(d, x + icon // 2, y + int(font.size * 0.6), icon // 2, sky[0])
+            x += icon + int(8 * u)
         for line in lines:
-            d.text((x0 + pad, y), line, font=font, fill=color)
+            d.text((x, y), line, font=font, fill=color)
             y += int(font.size * lh)
         y += gap
     return Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
@@ -137,12 +226,16 @@ def main(out_dir: str) -> int:
     tmp = os.path.join(out_dir, "_original")
     with open(tmp, "wb") as fh:
         fh.write(data)
+    light = light_sentence(item)
+    sky = sky_info()
+    print(f"Licht-Satz: {light or '(keiner)'}")
+    print(f"Himmel: {sky[1] if sky else '(kein Ort gesetzt)'}")
     with Image.open(tmp) as src:
         src.draft("RGB", (SIZE, SIZE))
-        compose(src, item).save(os.path.join(out_dir, "apod.jpg"), "JPEG", quality=88)
+        compose(src, item, light, sky).save(os.path.join(out_dir, "apod.jpg"), "JPEG", quality=88)
     os.remove(tmp)
     with open(os.path.join(out_dir, "apod.json"), "w", encoding="utf-8") as fh:
-        json.dump(item, fh, ensure_ascii=False, indent=2)
+        json.dump({k: v for k, v in item.items() if k != "full_explanation"}, fh, ensure_ascii=False, indent=2)
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as fh:
         fh.write(
             "<!DOCTYPE html><meta charset='utf-8'><meta name='robots' content='noindex'>"

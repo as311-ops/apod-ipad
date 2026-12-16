@@ -28,8 +28,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get install -y fonts-dejavu-core
-      - run: pip install pillow
+      - run: pip install pillow astral anthropic
       - run: python build.py site
+        env:
+          APOD_LAT: ${{ secrets.APOD_LAT }}
+          APOD_LON: ${{ secrets.APOD_LON }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
