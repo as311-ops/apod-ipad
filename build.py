@@ -229,7 +229,7 @@ def main(out_dir: str) -> int:
     light = light_sentence(item)
     sky = sky_info()
     print(f"Licht-Satz: {light or '(keiner)'}")
-    print(f"Himmel: {sky[1] if sky else '(kein Ort gesetzt)'}")
+    print(f"Himmel: {'gesetzt' if sky else '(kein Ort gesetzt)'}")
     with Image.open(tmp) as src:
         src.draft("RGB", (SIZE, SIZE))
         compose(src, item, light, sky).save(os.path.join(out_dir, "apod.jpg"), "JPEG", quality=88)
