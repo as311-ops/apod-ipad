@@ -19,7 +19,7 @@ UA = "apod-ipad/1.0"
 SIZE = 2732          # längste Kante großer iPads; quadratisch, damit hoch und quer passen
 SAFE = 0.70          # Anteil der Kante, der in beiden Ausrichtungen sichtbar bleibt
 SCALE = 2            # Pixel je Punkt
-MAX_EXPLANATION = 420
+MAX_EXPLANATION = 300
 FONT_DIR = os.environ.get("FONT_DIR", "/usr/share/fonts/truetype/dejavu")
 FONT_BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
 FONT_REGULAR = os.path.join(FONT_DIR, "DejaVuSans.ttf")
@@ -96,12 +96,11 @@ def compose(src: Image.Image, item: Dict[str, str]) -> Image.Image:
     u = SCALE
     safe = int(SIZE * SAFE)
     s0 = (SIZE - safe) // 2
-    f_title = ImageFont.truetype(FONT_BOLD, int(28 * u))
-    f_text = ImageFont.truetype(FONT_REGULAR, int(18 * u))
-    f_meta = ImageFont.truetype(FONT_REGULAR, int(14 * u))
-    pad, gap = int(18 * u), int(8 * u)
-    margin = int(24 * u)
-    box_w = safe - 2 * margin
+    f_title = ImageFont.truetype(FONT_BOLD, int(22 * u))
+    f_text = ImageFont.truetype(FONT_REGULAR, int(15 * u))
+    f_meta = ImageFont.truetype(FONT_REGULAR, int(12 * u))
+    pad, gap = int(14 * u), int(6 * u)
+    box_w = int(safe * 0.6)
     text_w = box_w - 2 * pad
 
     overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
@@ -116,7 +115,7 @@ def compose(src: Image.Image, item: Dict[str, str]) -> Image.Image:
 
     heights = [len(lines) * int(font.size * lh) for lines, font, _, lh in blocks]
     box_h = 2 * pad + sum(heights) + gap * (len(blocks) - 1)
-    x0 = s0 + margin
+    x0 = (SIZE - box_w) // 2
     y1 = s0 + safe - int(110 * u)   # Abstand für das Dock
     y0 = y1 - box_h
     d.rounded_rectangle((x0, y0, x0 + box_w, y1), radius=int(12 * u), fill=(0, 0, 0, 150))
