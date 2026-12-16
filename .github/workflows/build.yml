@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
   pages: write
   id-token: write
 
@@ -34,3 +35,7 @@ jobs:
           path: site
       - id: deploy
         uses: actions/deploy-pages@v4
+      # verhindert, dass GitHub den Zeitplan nach 60 Tagen ohne Commit abschaltet
+      - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/build.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
